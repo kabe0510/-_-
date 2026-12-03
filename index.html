@@ -6,7 +6,15 @@
   <title>AR タワーディフェンス</title>
   <style>
     body { font-family: sans-serif; background: #1e1e2e; color: #fff; text-align: center; margin: 20px; }
-    canvas { border: 2px solid #fff; display: block; margin: 10px auto; max-width: 100%; height: auto; }
+    canvas {
+      border: 2px solid #fff;
+      display: block;
+      margin: 10px auto;
+      width: 100%;
+      max-width: 600px;
+      height: auto;
+      object-fit: contain;
+    }
     .hud { font-size: 18px; }
     button {
       appearance: none;
@@ -64,8 +72,8 @@
         cameraStream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: "environment" },
-            width: { ideal: 600 },
-            height: { ideal: 360 }
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
           },
           audio: false
         });
@@ -334,7 +342,37 @@
 
     function draw() {
       // 1. まずカメラ映像を描画し、そのピクセルから赤いマグネットを検出
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+        const sourceWidth = video.videoWidth;
+        const sourceHeight = video.videoHeight;
+        const sourceAspect = sourceWidth / sourceHeight;
+        const canvasAspect = canvas.width / canvas.height;
+
+        let sourceX = 0;
+        let sourceY = 0;
+        let sourceCropWidth = sourceWidth;
+        let sourceCropHeight = sourceHeight;
+
+        if (sourceAspect > canvasAspect) {
+          sourceCropWidth = sourceHeight * canvasAspect;
+          sourceX = (sourceWidth - sourceCropWidth) / 2;
+        } else if (sourceAspect < canvasAspect) {
+          sourceCropHeight = sourceWidth / canvasAspect;
+          sourceY = (sourceHeight - sourceCropHeight) / 2;
+        }
+
+        ctx.drawImage(
+          video,
+          sourceX,
+          sourceY,
+          sourceCropWidth,
+          sourceCropHeight,
+          0,
+          0,
+          canvas.width,
+          canvas.height
+        );
+      }
       detectRedTowers();
       pathDetectionTimer++;
       if (pathDetectionTimer % 30 === 0) detectBlackPath();
