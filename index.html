@@ -13,7 +13,6 @@
       width: 100%;
       max-width: 600px;
       height: auto;
-      object-fit: contain;
     }
     .hud { font-size: 18px; }
     button {
@@ -72,13 +71,19 @@
         cameraStream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: "environment" },
-            width: { ideal: 1280 },
-            height: { ideal: 720 }
+            width: { ideal: 720 },
+            height: { ideal: 1280 }
           },
           audio: false
         });
         video.srcObject = cameraStream;
         await video.play();
+
+        // カメラ映像の実サイズに合わせてcanvasを調整(長辺を800に抑える)
+        const scale = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight));
+        canvas.width = Math.round(video.videoWidth * scale);
+        canvas.height = Math.round(video.videoHeight * scale);
+
         cameraReady = true;
         cameraStatus.textContent = "カメラを起動しました";
         cameraButton.textContent = "カメラ起動中";
@@ -112,7 +117,7 @@
       if (max === 0) return false;
 
       const s = d / max;   // 彩度(白・グレーは小さい)
-     const v = max / 255; // 明度
+      const v = max / 255; // 明度
 
       // 白い背景・影・グレーを除外
       if (s < 0.5 || v < 0.3) return false;
@@ -224,7 +229,7 @@
     function detectBlackPath() {
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const data = imgData.data;
-      const columnWidth = 8;
+      const columnWidth = 4;
       const candidates = [];
 
       for (let x = 0; x < canvas.width; x += columnWidth) {
@@ -248,7 +253,7 @@
         }
       }
 
-      if (candidates.length < canvas.width * 0.55 / columnWidth) {
+      if (candidates.length < canvas.width * 0.4 / columnWidth) {
         pathDetectionStatus = lastRecognizedPath
           ? "直前に認識した経路を使用中..."
           : "黒線を認識中...";
@@ -343,35 +348,7 @@
     function draw() {
       // 1. まずカメラ映像を描画し、そのピクセルから赤いマグネットを検出
       if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-        const sourceWidth = video.videoWidth;
-        const sourceHeight = video.videoHeight;
-        const sourceAspect = sourceWidth / sourceHeight;
-        const canvasAspect = canvas.width / canvas.height;
-
-        let sourceX = 0;
-        let sourceY = 0;
-        let sourceCropWidth = sourceWidth;
-        let sourceCropHeight = sourceHeight;
-
-        if (sourceAspect > canvasAspect) {
-          sourceCropWidth = sourceHeight * canvasAspect;
-          sourceX = (sourceWidth - sourceCropWidth) / 2;
-        } else if (sourceAspect < canvasAspect) {
-          sourceCropHeight = sourceWidth / canvasAspect;
-          sourceY = (sourceHeight - sourceCropHeight) / 2;
-        }
-
-        ctx.drawImage(
-          video,
-          sourceX,
-          sourceY,
-          sourceCropWidth,
-          sourceCropHeight,
-          0,
-          0,
-          canvas.width,
-          canvas.height
-        );
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       }
       detectRedTowers();
       pathDetectionTimer++;
