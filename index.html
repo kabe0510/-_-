@@ -34,6 +34,7 @@
   <!-- カメラ映像取得用の非表示video -->
   <video id="video" width="600" height="360" autoplay playsinline style="display:none;"></video>
   <canvas id="game" width="600" height="360"></canvas>
+  <p id="pathStatus">黒マーカーで経路を描いてください</p>
   <p>カメラに「赤いマグネット」を映すと、その位置にタワーが配置されます</p>
 
   <script>
@@ -82,14 +83,10 @@
 
     cameraButton.addEventListener("click", startCamera);
 
-    const path = [
-      { x: 0, y: 180 },
-      { x: 180, y: 180 },
-      { x: 180, y: 80 },
-      { x: 420, y: 80 },
-      { x: 420, y: 260 },
-      { x: 600, y: 260 }
-    ];
+    let path = null;
+    let lastRecognizedPath = null;
+    let pathDetectionStatus = "黒線を認識中...";
+    let pathDetectionTimer = 0;
 
     let hp = 10;
     let score = 0;
@@ -174,7 +171,112 @@
       towers = detected;
     }
 
+    function isBlackPixel(r, g, b) {
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      return max < 90 && (max - min) < 35;
+    }
+
+    function simplifyPath(points, tolerance) {
+      if (points.length <= 2) return points;
+
+      function perpendicularDistance(point, lineStart, lineEnd) {
+        const dx = lineEnd.x - lineStart.x;
+        const dy = lineEnd.y - lineStart.y;
+        if (dx === 0 && dy === 0) {
+          return Math.hypot(point.x - lineStart.x, point.y - lineStart.y);
+        }
+        const t = ((point.x - lineStart.x) * dx + (point.y - lineStart.y) * dy) / (dx * dx + dy * dy);
+        const cx = lineStart.x + t * dx;
+        const cy = lineStart.y + t * dy;
+        return Math.hypot(point.x - cx, point.y - cy);
+      }
+
+      function rdp(startIndex, endIndex) {
+        let maxDistance = 0;
+        let farthestIndex = 0;
+        for (let i = startIndex + 1; i < endIndex; i++) {
+          const distance = perpendicularDistance(points[i], points[startIndex], points[endIndex]);
+          if (distance > maxDistance) {
+            maxDistance = distance;
+            farthestIndex = i;
+          }
+        }
+        if (maxDistance > tolerance) {
+          const left = rdp(startIndex, farthestIndex);
+          const right = rdp(farthestIndex, endIndex);
+          return left.slice(0, -1).concat(right);
+        }
+        return [points[startIndex], points[endIndex]];
+      }
+
+      return rdp(0, points.length - 1);
+    }
+
+    function detectBlackPath() {
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const data = imgData.data;
+      const columnWidth = 8;
+      const candidates = [];
+
+      for (let x = 0; x < canvas.width; x += columnWidth) {
+        const ys = [];
+        for (let y = 0; y < canvas.height; y += 4) {
+          let count = 0;
+          for (let cx = x; cx < Math.min(x + columnWidth, canvas.width); cx += 4) {
+            const i = (y * canvas.width + cx) * 4;
+            if (isBlackPixel(data[i], data[i + 1], data[i + 2])) count++;
+          }
+          if (count >= 2) ys.push(y);
+        }
+
+        if (ys.length >= 3) {
+          ys.sort((a, b) => a - b);
+          candidates.push({
+            x: x + columnWidth / 2,
+            y: ys[Math.floor(ys.length / 2)],
+            count: ys.length
+          });
+        }
+      }
+
+      if (candidates.length < canvas.width * 0.55 / columnWidth) {
+        pathDetectionStatus = lastRecognizedPath
+          ? "直前に認識した経路を使用中..."
+          : "黒線を認識中...";
+        return;
+      }
+
+      const first = candidates[0];
+      const last = candidates[candidates.length - 1];
+      if (last.x - first.x < canvas.width * 0.65) {
+        pathDetectionStatus = lastRecognizedPath
+          ? "直前に認識した経路を使用中..."
+          : "黒線を認識中...";
+        return;
+      }
+
+      const sampled = [];
+      for (let i = 0; i < candidates.length; i += 2) {
+        sampled.push({ x: candidates[i].x, y: candidates[i].y });
+      }
+      if (Math.hypot(sampled[sampled.length - 1].x - last.x, sampled[sampled.length - 1].y - last.y) > 2) {
+        sampled.push({ x: last.x, y: last.y });
+      }
+
+      const detectedPath = simplifyPath(sampled, 12);
+      detectedPath[0].x = 0;
+      detectedPath[detectedPath.length - 1].x = canvas.width;
+
+      if (detectedPath.length >= 2) {
+        path = detectedPath;
+        lastRecognizedPath = detectedPath.map(p => ({ ...p }));
+        pathDetectionStatus = "黒マーカーの経路を認識しました";
+      }
+    }
+
     function spawnEnemy() {
+      if (!path || path.length < 2) return;
       enemies.push({ x: path[0].x, y: path[0].y, wpIndex: 1, speed: 1.4, hp: 30 });
     }
 
@@ -183,16 +285,19 @@
       if (spawnTimer % 75 === 0) spawnEnemy();
 
       // 敵の移動
-      for (let i = enemies.length - 1; i >= 0; i--) {
-        const en = enemies[i];
-        const target = path[en.wpIndex];
-        const dx = target.x - en.x, dy = target.y - en.y;
-        const d = Math.hypot(dx, dy);
-        if (d < en.speed) {
-          en.x = target.x; en.y = target.y; en.wpIndex++;
-          if (en.wpIndex >= path.length) { hp--; enemies.splice(i, 1); }
-        } else {
-          en.x += (dx / d) * en.speed; en.y += (dy / d) * en.speed;
+      if (path && path.length >= 2) {
+        for (let i = enemies.length - 1; i >= 0; i--) {
+          const en = enemies[i];
+          const target = path[en.wpIndex];
+          if (!target) continue;
+          const dx = target.x - en.x, dy = target.y - en.y;
+          const d = Math.hypot(dx, dy);
+          if (d < en.speed) {
+            en.x = target.x; en.y = target.y; en.wpIndex++;
+            if (en.wpIndex >= path.length) { hp--; enemies.splice(i, 1); }
+          } else {
+            en.x += (dx / d) * en.speed; en.y += (dy / d) * en.speed;
+          }
         }
       }
 
@@ -231,15 +336,20 @@
       // 1. まずカメラ映像を描画し、そのピクセルから赤いマグネットを検出
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       detectRedTowers();
+      pathDetectionTimer++;
+      if (pathDetectionTimer % 30 === 0) detectBlackPath();
+      document.getElementById("pathStatus").textContent = pathDetectionStatus;
 
       // 2. 経路を半透明で描画
-      ctx.strokeStyle = "rgba(141, 91, 76, 0.75)";
+      ctx.strokeStyle = "rgba(76, 201, 240, 0.55)";
       ctx.lineWidth = 34;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      ctx.beginPath();
-      path.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-      ctx.stroke();
+      if (path && path.length >= 2) {
+        ctx.beginPath();
+        path.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+        ctx.stroke();
+      }
 
       // 3. 認識したタワーの射程リングを描画
       for (const tw of towers) {
