@@ -187,7 +187,7 @@
     function isBlackPixel(r, g, b) {
       const max = Math.max(r, g, b);
       const min = Math.min(r, g, b);
-      return max < 90 && (max - min) < 35;
+      return max < 90 && (max - min) < 50;
     }
 
     function simplifyPath(points, tolerance) {
@@ -240,10 +240,10 @@
             const i = (y * canvas.width + cx) * 4;
             if (isBlackPixel(data[i], data[i + 1], data[i + 2])) count++;
           }
-          if (count >= 2) ys.push(y);
+          if (count >= 1) ys.push(y);
         }
 
-        if (ys.length >= 3) {
+        if (ys.length >= 2) {
           ys.sort((a, b) => a - b);
           candidates.push({
             x: x + columnWidth / 2,
@@ -254,18 +254,14 @@
       }
 
       if (candidates.length < canvas.width * 0.4 / columnWidth) {
-        pathDetectionStatus = lastRecognizedPath
-          ? "直前に認識した経路を使用中..."
-          : "黒線を認識中...";
+        pathDetectionStatus = "黒線が足りません(検出列 " + candidates.length + " / 必要 " + Math.ceil(canvas.width * 0.4 / columnWidth) + ")";
         return;
       }
 
       const first = candidates[0];
       const last = candidates[candidates.length - 1];
-      if (last.x - first.x < canvas.width * 0.65) {
-        pathDetectionStatus = lastRecognizedPath
-          ? "直前に認識した経路を使用中..."
-          : "黒線を認識中...";
+      if (last.x - first.x < canvas.width * 0.5) {
+        pathDetectionStatus = "線の横幅が足りません(" + Math.round(last.x - first.x) + " / 必要 " + Math.round(canvas.width * 0.5) + ")";
         return;
       }
 
