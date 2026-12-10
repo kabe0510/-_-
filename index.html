@@ -336,7 +336,7 @@
 
     function update() {
       spawnTimer++;
-      if (spawnTimer % 5 === 0) spawnEnemy();
+      if (spawnTimer % 10 === 0) spawnEnemy();
 
       // 敵の移動(黒を避けながら、拠点に近づくマスへ進む)
       if (base && distMap && blocked) {
@@ -377,7 +377,7 @@
         const target = enemies.find(en => Math.hypot(en.x - tw.x, en.y - tw.y) <= tw.range);
         if (target) {
           bullets.push({ x: tw.x, y: tw.y, target, speed: 5, damage: 15 });
-          tw.cooldown = 35;
+          tw.cooldown = 15;
         }
       }
 
