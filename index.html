@@ -6,14 +6,7 @@
   <title>AR タワーディフェンス</title>
   <style>
     body { font-family: sans-serif; background: #1e1e2e; color: #fff; text-align: center; margin: 20px; }
-    canvas {
-      border: 2px solid #fff;
-      display: block;
-      margin: 10px auto;
-      width: 100%;
-      max-width: 600px;
-      height: auto;
-    }
+    canvas { border: 2px solid #fff; display: block; margin: 10px auto; width: 100%; max-width: 800px; height: auto; }
     .hud { font-size: 18px; }
     button {
       appearance: none;
@@ -41,7 +34,7 @@
   <!-- カメラ映像取得用の非表示video -->
   <video id="video" width="600" height="360" autoplay playsinline style="display:none;"></video>
   <canvas id="game" width="600" height="360"></canvas>
-  <p id="pathStatus">黒マーカーで経路を描いてください</p>
+  <p id="pathStatus">白い範囲をカメラに映してください</p>
   <p>カメラに「赤いマグネット」を映すと、その位置にタワーが配置されます</p>
 
   <script>
@@ -71,18 +64,17 @@
         cameraStream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: "environment" },
-            width: { ideal: 720 },
-            height: { ideal: 1280 }
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
           },
           audio: false
         });
         video.srcObject = cameraStream;
         await video.play();
 
-        // カメラ映像の実サイズに合わせてcanvasを調整(長辺を800に抑える)
-        const scale = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight));
-        canvas.width = Math.round(video.videoWidth * scale);
-        canvas.height = Math.round(video.videoHeight * scale);
+        // 画面は横長(16:9)に固定する
+        canvas.width = 800;
+        canvas.height = 450;
 
         cameraReady = true;
         cameraStatus.textContent = "カメラを起動しました";
@@ -98,7 +90,7 @@
 
     let path = null;
     let lastRecognizedPath = null;
-    let pathDetectionStatus = "黒線を認識中...";
+    let pathDetectionStatus = "白い範囲を認識中...";
     let pathDetectionTimer = 0;
 
     let hp = 10;
@@ -109,7 +101,6 @@
     let towers = []; // 毎フレームカメラから検出して更新
     const bullets = [];
 
-    // RGBの色偏りから「赤色」かどうかを判定
     // RGB→HSVに変換して「彩度の高い赤」かどうかを判定(白い背景上の赤い磁石向け)
     function isRedPixel(r, g, b) {
       const max = Math.max(r, g, b), min = Math.min(r, g, b);
@@ -184,129 +175,77 @@
       towers = detected;
     }
 
-    function isBlackPixel(r, g, b) {
+    // 白判定(明るさの下限を200→170、色の偏り許容を45→60に緩和)
+    function isWhitePixel(r, g, b) {
       const max = Math.max(r, g, b);
       const min = Math.min(r, g, b);
-      return max < 90 && (max - min) < 50;
+      return min >= 170 && (max - min) < 60;
     }
 
-    function simplifyPath(points, tolerance) {
-      if (points.length <= 2) return points;
+    // 白い範囲を小さなマス(16px)に分けて、白いマスを集める
+    let whiteCells = [];       // 白いマスの中心座標
+    let spawnCells = [];       // 敵の出現候補(白い範囲の上側)
+    let base = null;           // 拠点(白い範囲の下側の中心)
+    const CELL = 16;
 
-      function perpendicularDistance(point, lineStart, lineEnd) {
-        const dx = lineEnd.x - lineStart.x;
-        const dy = lineEnd.y - lineStart.y;
-        if (dx === 0 && dy === 0) {
-          return Math.hypot(point.x - lineStart.x, point.y - lineStart.y);
-        }
-        const t = ((point.x - lineStart.x) * dx + (point.y - lineStart.y) * dy) / (dx * dx + dy * dy);
-        const cx = lineStart.x + t * dx;
-        const cy = lineStart.y + t * dy;
-        return Math.hypot(point.x - cx, point.y - cy);
-      }
-
-      function rdp(startIndex, endIndex) {
-        let maxDistance = 0;
-        let farthestIndex = 0;
-        for (let i = startIndex + 1; i < endIndex; i++) {
-          const distance = perpendicularDistance(points[i], points[startIndex], points[endIndex]);
-          if (distance > maxDistance) {
-            maxDistance = distance;
-            farthestIndex = i;
-          }
-        }
-        if (maxDistance > tolerance) {
-          const left = rdp(startIndex, farthestIndex);
-          const right = rdp(farthestIndex, endIndex);
-          return left.slice(0, -1).concat(right);
-        }
-        return [points[startIndex], points[endIndex]];
-      }
-
-      return rdp(0, points.length - 1);
-    }
-
-    function detectBlackPath() {
+    function detectWhiteArea() {
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const data = imgData.data;
-      const columnWidth = 8;
-      const candidates = [];
+      const cells = [];
 
-      for (let x = 0; x < canvas.width; x += columnWidth) {
-        const ys = [];
-        for (let y = 0; y < canvas.height; y += 4) {
-          let count = 0;
-          for (let cx = x; cx < Math.min(x + columnWidth, canvas.width); cx += 4) {
-            const i = (y * canvas.width + cx) * 4;
-            if (isBlackPixel(data[i], data[i + 1], data[i + 2])) count++;
+      for (let cy = 0; cy + CELL <= canvas.height; cy += CELL) {
+        for (let cx = 0; cx + CELL <= canvas.width; cx += CELL) {
+          let white = 0, total = 0;
+          for (let y = cy; y < cy + CELL; y += 4) {
+            for (let x = cx; x < cx + CELL; x += 4) {
+              const i = (y * canvas.width + x) * 4;
+              total++;
+              if (isWhitePixel(data[i], data[i + 1], data[i + 2])) white++;
+            }
           }
-          if (count >= 1) ys.push(y);
-        }
-
-        if (ys.length >= 2) {
-          ys.sort((a, b) => a - b);
-          candidates.push({
-            x: x + columnWidth / 2,
-            y: ys[Math.floor(ys.length / 2)],
-            count: ys.length
-          });
+          if (white >= total * 0.6) cells.push({ x: cx + CELL / 2, y: cy + CELL / 2 });
         }
       }
 
-      if (candidates.length < canvas.width * 0.4 / columnWidth) {
-        pathDetectionStatus = "黒線が足りません(検出列 " + candidates.length + " / 必要 " + Math.ceil(canvas.width * 0.4 / columnWidth) + ")";
+      const need = 20;
+      if (cells.length < need) {
+        pathDetectionStatus = "白い範囲が足りません(白マス " + cells.length + " / 必要 " + need + ")";
         return;
       }
 
-      const first = candidates[0];
-      const last = candidates[candidates.length - 1];
-      if (last.x - first.x < canvas.width * 0.5) {
-        pathDetectionStatus = "線の横幅が足りません(" + Math.round(last.x - first.x) + " / 必要 " + Math.round(canvas.width * 0.5) + ")";
-        return;
-      }
+      let minY = Infinity, maxY = -Infinity;
+      for (const c of cells) { minY = Math.min(minY, c.y); maxY = Math.max(maxY, c.y); }
+      const h = maxY - minY;
 
-      const sampled = [];
-      for (let i = 0; i < candidates.length; i += 2) {
-        sampled.push({ x: candidates[i].x, y: candidates[i].y });
-      }
-      if (Math.hypot(sampled[sampled.length - 1].x - last.x, sampled[sampled.length - 1].y - last.y) > 2) {
-        sampled.push({ x: last.x, y: last.y });
-      }
+      const top = cells.filter(c => c.y <= minY + h * 0.35);
+      const bottom = cells.filter(c => c.y >= maxY - h * 0.15);
+      const bx = bottom.reduce((sum, c) => sum + c.x, 0) / bottom.length;
+      const by = bottom.reduce((sum, c) => sum + c.y, 0) / bottom.length;
 
-      const detectedPath = simplifyPath(sampled, 12);
-      detectedPath[0].x = 0;
-      detectedPath[detectedPath.length - 1].x = canvas.width;
-
-      if (detectedPath.length >= 2) {
-        path = detectedPath;
-        lastRecognizedPath = detectedPath.map(p => ({ ...p }));
-        pathDetectionStatus = "黒マーカーの経路を認識しました";
-      }
+      whiteCells = cells;
+      spawnCells = top.length > 0 ? top : cells;
+      base = { x: bx, y: by };
+      pathDetectionStatus = "白い範囲を認識しました(白マス " + cells.length + ")";
     }
 
     function spawnEnemy() {
-      if (!path || path.length < 2) return;
-      enemies.push({ x: path[0].x, y: path[0].y, wpIndex: 1, speed: 1.4, hp: 30 });
+      if (!base || spawnCells.length === 0) return;
+      const c = spawnCells[Math.floor(Math.random() * spawnCells.length)];
+      enemies.push({ x: c.x, y: c.y, speed: 1.4, hp: 30 });
     }
 
     function update() {
       spawnTimer++;
       if (spawnTimer % 75 === 0) spawnEnemy();
 
-      // 敵の移動
-      if (path && path.length >= 2) {
+      // 敵の移動(拠点に向かってまっすぐ歩く)
+      if (base) {
         for (let i = enemies.length - 1; i >= 0; i--) {
           const en = enemies[i];
-          const target = path[en.wpIndex];
-          if (!target) continue;
-          const dx = target.x - en.x, dy = target.y - en.y;
+          const dx = base.x - en.x, dy = base.y - en.y;
           const d = Math.hypot(dx, dy);
-          if (d < en.speed) {
-            en.x = target.x; en.y = target.y; en.wpIndex++;
-            if (en.wpIndex >= path.length) { hp--; enemies.splice(i, 1); }
-          } else {
-            en.x += (dx / d) * en.speed; en.y += (dy / d) * en.speed;
-          }
+          if (d < 12) { hp--; enemies.splice(i, 1); }
+          else { en.x += (dx / d) * en.speed; en.y += (dy / d) * en.speed; }
         }
       }
 
@@ -344,22 +283,34 @@
     function draw() {
       // 1. まずカメラ映像を描画し、そのピクセルから赤いマグネットを検出
       if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        // 映像の中央を、canvasの縦横比に合わせて切り抜いて描画(潰れない)
+        const vw = video.videoWidth, vh = video.videoHeight;
+        const canvasAspect = canvas.width / canvas.height;
+        let sx = 0, sy = 0, sw = vw, sh = vh;
+        if (vw / vh > canvasAspect) {
+          sw = vh * canvasAspect;
+          sx = (vw - sw) / 2;
+        } else {
+          sh = vw / canvasAspect;
+          sy = (vh - sh) / 2;
+        }
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       }
       detectRedTowers();
       pathDetectionTimer++;
-      if (pathDetectionTimer % 30 === 0) detectBlackPath();
+      if (pathDetectionTimer % 30 === 0) detectWhiteArea();
       document.getElementById("pathStatus").textContent = pathDetectionStatus;
 
-      // 2. 経路を半透明で描画
-      ctx.strokeStyle = "rgba(76, 201, 240, 0.55)";
-      ctx.lineWidth = 34;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      if (path && path.length >= 2) {
+      // 2. 認識した白い範囲(敵が出てくる範囲)と拠点を描画
+      ctx.fillStyle = "rgba(76, 201, 240, 0.25)";
+      for (const c of whiteCells) {
+        ctx.fillRect(c.x - CELL / 2, c.y - CELL / 2, CELL, CELL);
+      }
+      if (base) {
+        ctx.fillStyle = "#4cff88";
         ctx.beginPath();
-        path.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-        ctx.stroke();
+        ctx.arc(base.x, base.y, 14, 0, Math.PI * 2);
+        ctx.fill();
       }
 
       // 3. 認識したタワーの射程リングを描画
@@ -392,7 +343,7 @@
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.fillStyle = "#fff";
         ctx.font = "32px sans-serif";
-        ctx.fillText("GAME OVER", 205, 190);
+        ctx.fillText("GAME OVER", canvas.width / 2 - 85, canvas.height / 2);
       }
     }
 
