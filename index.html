@@ -34,8 +34,8 @@
   <!-- カメラ映像取得用の非表示video -->
   <video id="video" width="600" height="360" autoplay playsinline style="display:none;"></video>
   <canvas id="game" width="600" height="360"></canvas>
-  <p id="pathStatus">白い範囲をカメラに映してください</p>
-  <p>カメラに「赤いマグネット」を映すと、その位置にタワーが配置されます</p>
+  <p id="pathStatus">青いマーカー(拠点)と白い範囲をカメラに映してください</p>
+  <p>赤=タワー / 青=拠点 / 白い範囲=敵の出現場所 / 黒=敵が避ける障害物</p>
 
   <script>
     const video = document.getElementById("video");
@@ -182,67 +182,191 @@
       return min >= 170 && (max - min) < 60;
     }
 
-    // 白い範囲を小さなマス(16px)に分けて、白いマスを集める
-    let whiteCells = [];       // 白いマスの中心座標
-    let spawnCells = [];       // 敵の出現候補(白い範囲の上側)
-    let base = null;           // 拠点(白い範囲の下側の中心)
-    const CELL = 16;
+    // 黒判定(障害物)
+    function isBlackPixel(r, g, b) {
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      return max < 100 && (max - min) < 40;
+    }
 
-    function detectWhiteArea() {
+    // 青判定(拠点マーカー)
+    function isBluePixel(r, g, b) {
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const d = max - min;
+      if (max === 0) return false;
+      const sat = d / max, val = max / 255;
+      if (sat < 0.5 || val < 0.3 || max !== b) return false;
+      const h = ((r - g) / d + 4) * 60;
+      return h >= 190 && h <= 260;
+    }
+
+    const CELL = 16;
+    let gridCols = 0, gridRows = 0;
+    let whiteCells = [];   // 白いマス(敵の出現範囲)
+    let spawnCells = [];   // 敵の出現候補(拠点から遠い白マス)
+    let blocked = null;    // 黒の障害物マス(少し太らせたもの)
+    let distMap = null;    // 各マスから拠点までの歩数
+    let base = null;       // 拠点(青いマーカーの位置)
+
+    // 青マーカーの位置を探す(一番大きい青い塊の中心)
+    function findBlueBase(data) {
+      const clusters = [];
+      for (let y = 0; y < canvas.height; y += 4) {
+        for (let x = 0; x < canvas.width; x += 4) {
+          const i = (y * canvas.width + x) * 4;
+          if (!isBluePixel(data[i], data[i + 1], data[i + 2])) continue;
+          let added = false;
+          for (const c of clusters) {
+            if (Math.hypot(c.cx - x, c.cy - y) < 45) {
+              c.sumX += x; c.sumY += y; c.count++;
+              c.cx = c.sumX / c.count; c.cy = c.sumY / c.count;
+              added = true;
+              break;
+            }
+          }
+          if (!added) clusters.push({ sumX: x, sumY: y, count: 1, cx: x, cy: y });
+        }
+      }
+      let best = null;
+      for (const c of clusters) {
+        if (c.count >= 8 && (!best || c.count > best.count)) best = c;
+      }
+      return best ? { x: best.cx, y: best.cy } : null;
+    }
+
+    const DIRS = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+
+    function detectField() {
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const data = imgData.data;
-      const cells = [];
+      gridCols = Math.floor(canvas.width / CELL);
+      gridRows = Math.floor(canvas.height / CELL);
 
-      for (let cy = 0; cy + CELL <= canvas.height; cy += CELL) {
-        for (let cx = 0; cx + CELL <= canvas.width; cx += CELL) {
-          let white = 0, total = 0;
-          for (let y = cy; y < cy + CELL; y += 4) {
-            for (let x = cx; x < cx + CELL; x += 4) {
+      // 1. マスごとに白・黒を判定
+      const whites = [];
+      const rawBlack = new Array(gridCols * gridRows).fill(false);
+      for (let gy = 0; gy < gridRows; gy++) {
+        for (let gx = 0; gx < gridCols; gx++) {
+          let white = 0, black = 0, total = 0;
+          for (let y = gy * CELL; y < (gy + 1) * CELL; y += 4) {
+            for (let x = gx * CELL; x < (gx + 1) * CELL; x += 4) {
               const i = (y * canvas.width + x) * 4;
               total++;
               if (isWhitePixel(data[i], data[i + 1], data[i + 2])) white++;
+              else if (isBlackPixel(data[i], data[i + 1], data[i + 2])) black++;
             }
           }
-          if (white >= total * 0.6) cells.push({ x: cx + CELL / 2, y: cy + CELL / 2 });
+          if (white >= total * 0.6) whites.push({ gx, gy, x: gx * CELL + CELL / 2, y: gy * CELL + CELL / 2 });
+          if (black >= total * 0.3) rawBlack[gy * gridCols + gx] = true;
         }
       }
 
-      const need = 20;
-      if (cells.length < need) {
-        pathDetectionStatus = "白い範囲が足りません(白マス " + cells.length + " / 必要 " + need + ")";
+      // 2. 黒マスを1マス分太らせる(障害物から少し距離を取らせる)
+      const grid = rawBlack.slice();
+      for (let gy = 0; gy < gridRows; gy++) {
+        for (let gx = 0; gx < gridCols; gx++) {
+          if (!rawBlack[gy * gridCols + gx]) continue;
+          for (const [dx, dy] of DIRS) {
+            const nx = gx + dx, ny = gy + dy;
+            if (nx >= 0 && ny >= 0 && nx < gridCols && ny < gridRows) grid[ny * gridCols + nx] = true;
+          }
+        }
+      }
+
+      // 3. 拠点(青マーカー)。見つからなければ前回の位置を使う
+      const blue = findBlueBase(data);
+      if (blue) base = blue;
+      whiteCells = whites;
+      blocked = grid;
+
+      if (!base) {
+        distMap = null;
+        spawnCells = [];
+        pathDetectionStatus = "拠点にする青いマーカーを映してください";
         return;
       }
 
-      // 拠点は白い範囲の中心、敵は中心から遠い外周のマス(全方向)から出る
-      const bx = cells.reduce((sum, c) => sum + c.x, 0) / cells.length;
-      const by = cells.reduce((sum, c) => sum + c.y, 0) / cells.length;
-      let maxDist = 0;
-      for (const c of cells) c.d = Math.hypot(c.x - bx, c.y - by), maxDist = Math.max(maxDist, c.d);
-      const outer = cells.filter(c => c.d >= maxDist * 0.7);
+      // 拠点の周りは障害物にしない
+      const bgx = Math.min(gridCols - 1, Math.max(0, Math.floor(base.x / CELL)));
+      const bgy = Math.min(gridRows - 1, Math.max(0, Math.floor(base.y / CELL)));
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = bgx + dx, ny = bgy + dy;
+          if (nx >= 0 && ny >= 0 && nx < gridCols && ny < gridRows) grid[ny * gridCols + nx] = false;
+        }
+      }
 
-      whiteCells = cells;
-      spawnCells = outer.length > 0 ? outer : cells;
-      base = { x: bx, y: by };
-      pathDetectionStatus = "白い範囲を認識しました(白マス " + cells.length + ")";
+      // 4. 拠点から各マスまでの歩数を求める(黒マスは通らない)
+      const dist = new Array(gridCols * gridRows).fill(Infinity);
+      const queue = [bgy * gridCols + bgx];
+      dist[queue[0]] = 0;
+      for (let qi = 0; qi < queue.length; qi++) {
+        const cur = queue[qi];
+        const cx = cur % gridCols, cy = Math.floor(cur / gridCols);
+        for (const [dx, dy] of DIRS) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= gridCols || ny >= gridRows) continue;
+          const ni = ny * gridCols + nx;
+          if (grid[ni] || dist[ni] !== Infinity) continue;
+          // 斜め移動は、角をかすめないように両隣が空いているときだけ
+          if (dx !== 0 && dy !== 0 && (grid[cy * gridCols + nx] || grid[ny * gridCols + cx])) continue;
+          dist[ni] = dist[cur] + 1;
+          queue.push(ni);
+        }
+      }
+      distMap = dist;
+
+      // 5. 敵の出現場所: 拠点にたどり着ける白マスのうち、遠いもの
+      const reachable = whites.filter(c => !grid[c.gy * gridCols + c.gx] && dist[c.gy * gridCols + c.gx] !== Infinity);
+      if (reachable.length < 20) {
+        spawnCells = [];
+        pathDetectionStatus = "白い範囲が足りません(拠点に届く白マス " + reachable.length + " / 必要 20)";
+        return;
+      }
+      let maxD = 0;
+      for (const c of reachable) maxD = Math.max(maxD, dist[c.gy * gridCols + c.gx]);
+      spawnCells = reachable.filter(c => dist[c.gy * gridCols + c.gx] >= maxD * 0.7);
+      pathDetectionStatus = "認識OK(白マス " + whites.length + " / 黒マス " + rawBlack.filter(Boolean).length + ")";
     }
 
     function spawnEnemy() {
-      if (!base || spawnCells.length === 0) return;
+      if (!base || !distMap || spawnCells.length === 0) return;
       const c = spawnCells[Math.floor(Math.random() * spawnCells.length)];
       enemies.push({ x: c.x, y: c.y, speed: 1.4, hp: 30 });
     }
 
     function update() {
       spawnTimer++;
-      if (spawnTimer % 75 === 0) spawnEnemy();
+      if (spawnTimer % 5 === 0) spawnEnemy();
 
-      // 敵の移動(拠点に向かってまっすぐ歩く)
-      if (base) {
+      // 敵の移動(黒を避けながら、拠点に近づくマスへ進む)
+      if (base && distMap && blocked) {
         for (let i = enemies.length - 1; i >= 0; i--) {
           const en = enemies[i];
-          const dx = base.x - en.x, dy = base.y - en.y;
+          if (Math.hypot(base.x - en.x, base.y - en.y) < 14) { hp--; enemies.splice(i, 1); continue; }
+
+          const gx = Math.min(gridCols - 1, Math.max(0, Math.floor(en.x / CELL)));
+          const gy = Math.min(gridRows - 1, Math.max(0, Math.floor(en.y / CELL)));
+          const curDist = distMap[gy * gridCols + gx];
+
+          let tx = base.x, ty = base.y;
+          let bestDist = Infinity, bestE = Infinity;
+          for (const [dx, dy] of DIRS) {
+            const nx = gx + dx, ny = gy + dy;
+            if (nx < 0 || ny < 0 || nx >= gridCols || ny >= gridRows) continue;
+            const ni = ny * gridCols + nx;
+            if (blocked[ni] || distMap[ni] === Infinity) continue;
+            if (dx !== 0 && dy !== 0 && (blocked[gy * gridCols + nx] || blocked[ny * gridCols + gx])) continue;
+            if (curDist !== Infinity && distMap[ni] >= curDist) continue;
+            const cx = nx * CELL + CELL / 2, cy = ny * CELL + CELL / 2;
+            const e = Math.hypot(base.x - cx, base.y - cy);
+            if (distMap[ni] < bestDist || (distMap[ni] === bestDist && e < bestE)) {
+              bestDist = distMap[ni]; bestE = e; tx = cx; ty = cy;
+            }
+          }
+
+          const dx = tx - en.x, dy = ty - en.y;
           const d = Math.hypot(dx, dy);
-          if (d < 12) { hp--; enemies.splice(i, 1); }
+          if (d < en.speed) { en.x = tx; en.y = ty; }
           else { en.x += (dx / d) * en.speed; en.y += (dy / d) * en.speed; }
         }
       }
@@ -296,13 +420,21 @@
       }
       detectRedTowers();
       pathDetectionTimer++;
-      if (pathDetectionTimer % 30 === 0) detectWhiteArea();
+      if (pathDetectionTimer % 30 === 0) detectField();
       document.getElementById("pathStatus").textContent = pathDetectionStatus;
 
-      // 2. 認識した白い範囲(敵が出てくる範囲)と拠点を描画
+      // 2. 白い範囲(敵の出現範囲)、黒の障害物、拠点を描画
       ctx.fillStyle = "rgba(76, 201, 240, 0.25)";
       for (const c of whiteCells) {
         ctx.fillRect(c.x - CELL / 2, c.y - CELL / 2, CELL, CELL);
+      }
+      if (blocked) {
+        ctx.fillStyle = "rgba(190, 60, 255, 0.35)";
+        for (let gy = 0; gy < gridRows; gy++) {
+          for (let gx = 0; gx < gridCols; gx++) {
+            if (blocked[gy * gridCols + gx]) ctx.fillRect(gx * CELL, gy * CELL, CELL, CELL);
+          }
+        }
       }
       if (base) {
         ctx.fillStyle = "#4cff88";
