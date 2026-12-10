@@ -199,7 +199,7 @@
       return h >= 190 && h <= 260;
     }
 
-    const CELL = 16;
+    const CELL = 10;
     let gridCols = 0, gridRows = 0;
     let whiteCells = [];   // 白いマス(敵の出現範囲)
     let spawnCells = [];   // 敵の出現候補(拠点から遠い白マス)
@@ -420,7 +420,7 @@
       }
       detectRedTowers();
       pathDetectionTimer++;
-      if (pathDetectionTimer % 30 === 0) detectField();
+      if (pathDetectionTimer % 15 === 0) detectField();
       document.getElementById("pathStatus").textContent = pathDetectionStatus;
 
       // 2. 白い範囲(敵の出現範囲)、黒の障害物、拠点を描画
